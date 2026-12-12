@@ -78,7 +78,9 @@ check() {
 	[ -s "$MODDIR/kernel.release" ] || fail "package is missing kernel.release"
 	[ "$(uname -r)" = "$(value "$MODDIR/kernel.release")" ] || fail "kernel differs from the package: $(uname -r)"
 	[ -r "$SYS/state" ] || fail "sched_ext state is unavailable"
-	[ -r "$BTF" ] && [ -s "$BTF" ] || fail "kernel BTF is unavailable at $BTF"
+	if [ ! -r "$BTF" ] || [ ! -s "$BTF" ]; then
+		fail "kernel BTF is unavailable at $BTF"
+	fi
 	[ -x "$BIN" ] || fail "missing executable: $BIN"
 }
 
