@@ -7,8 +7,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 die() { echo "build_scx: $*" >&2; exit 1; }
 [ "$#" = 1 ] || die "usage: bash scripts/build_scx.sh <kernel-input-directory>"
 INPUT=$(cd "$1" && pwd)
-[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = aarch64 ] \
-	|| die "use native ARM64 Linux (CI: ubuntu-24.04-arm)"
+if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != aarch64 ]; then
+	die "use native ARM64 Linux (CI: ubuntu-24.04-arm)"
+fi
 for tool in git make gcc clang llvm-strip readelf pkg-config sha256sum zip tar python3; do
 	command -v "$tool" > /dev/null || die "missing build tool: $tool"
 done
@@ -27,8 +28,11 @@ done
 mapfile -t records < <(sed -nE 's/^[[:space:]]*"(src\/common[|][^"[:space:]]+)"[[:space:]]*$/\1/p' "$ROOT/scripts/fetch.sh")
 [ "${#records[@]}" = 1 ] || die "expected exactly one src/common pin in scripts/fetch.sh"
 IFS='|' read -r source_path source_url source_rev extra <<< "${records[0]}"
-[ "$source_path" = src/common ] && [ "$source_url" = https://android.googlesource.com/kernel/common ] \
-	&& [[ "$source_rev" =~ ^[0-9a-f]{40}$ ]] && [ -z "$extra" ] || die "invalid ACK source pin"
+if [ "$source_path" != src/common ] \
+	|| [ "$source_url" != https://android.googlesource.com/kernel/common ] \
+	|| [[ ! "$source_rev" =~ ^[0-9a-f]{40}$ ]] || [ -n "$extra" ]; then
+	die "invalid ACK source pin"
+fi
 [ "$(cat "$INPUT/common-revision.txt")" = "$source_rev" ] || die "BTF and ACK source pins differ"
 [ "$(cat "$INPUT/port-revision.txt")" = "$(git -C "$ROOT" rev-parse HEAD)" ] \
 	|| die "kernel inputs were built from a different port revision"
@@ -66,8 +70,9 @@ if readelf -l "$OUT/scx_simple" | grep -q INTERP \
 fi
 llvm-strip --strip-debug "$OUT/scx_simple"
 
-[ -f "$ROOT/scx/module/module.prop" ] && [ -f "$ROOT/scx/module/scxctl.sh" ] \
-	|| die "missing SCX startup module"
+if [ ! -f "$ROOT/scx/module/module.prop" ] || [ ! -f "$ROOT/scx/module/scxctl.sh" ]; then
+	die "missing SCX startup module"
+fi
 cp -a "$ROOT/scx/module" "$OUT/module"
 mkdir -p "$OUT/module/bin" "$OUT/module/licenses"
 cp "$OUT/scx_simple" "$OUT/module/bin/scx_simple"
