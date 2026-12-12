@@ -43,13 +43,17 @@ if [ ! -d "$C/.git" ]; then
 	mkdir -p "$C"
 	git -C "$C" init -q
 	git -C "$C" remote add origin "$source_url"
-	# Only tools, the headers/scripts they need, and the license texts. No SoC/vendor sources.
-	git -C "$C" sparse-checkout set --cone tools include scripts LICENSES
+	# Only the scheduler/tools, the ARM64 UAPI and BPF sources they need, and license texts.
+	# No SoC/vendor sources are needed for the host-side scx_simple build.
+	git -C "$C" sparse-checkout set --cone \
+		tools include scripts LICENSES arch/arm64/include kernel/bpf
 	git -C "$C" fetch -q --depth 1 --no-tags --filter=blob:none origin "$source_rev"
 	git -C "$C" -c advice.detachedHead=false checkout -q FETCH_HEAD
 fi
 [ "$(git -C "$C" rev-parse HEAD)" = "$source_rev" ] || die "$C is at a different ACK revision"
-git -C "$C" diff --quiet HEAD -- tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts \
+git -C "$C" diff --quiet HEAD -- \
+	tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts tools/arch tools/bpf/bpftool \
+	include arch/arm64/include kernel/bpf scripts/fetch.sh scripts/bpf_doc.py \
 	|| die "sched_ext build sources have local changes"
 
 OUT=$ROOT/out/scx
@@ -96,8 +100,8 @@ cp "$INPUT/kernel.release" "$INPUT/common-revision.txt" "$INPUT/port-revision.tx
 # and distribution-provided static libraries are identified by the package versions alongside it.
 dpkg-query -W gcc libc6-dev libelf-dev zlib1g-dev libzstd-dev clang llvm > "$OUT/build-packages.txt"
 tar -czf "$OUT/op13-scx-sources.tar.gz" -C "$C" \
-	COPYING LICENSES tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts tools/arch \
-	include/linux include/uapi scripts/bpf_doc.py \
+	COPYING LICENSES tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts tools/arch tools/bpf/bpftool \
+	include/linux include/uapi arch/arm64/include kernel/bpf scripts/fetch.sh scripts/bpf_doc.py \
 	-C "$ROOT" scripts/build_scx.sh scx/module \
 	-C "$INPUT" vmlinux.btf .config kernel.release common-revision.txt port-revision.txt \
 	-C "$OUT" build/obj/sched_ext/scx_simple.o build/obj/libbpf/libbpf.a build-packages.txt
