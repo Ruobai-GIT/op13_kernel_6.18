@@ -28,6 +28,8 @@ for c in $GKI_MODS; do args="$args -m $c"; done
 # as the stock 6.6 kernel offers it; 6.18 has it behind its own option, off in gki_defconfig.
 # Debug info and BTF as gki_defconfig and the stock kernel have them (DWARF5, zstd-compressed,
 # DEBUG_INFO_BTF): BPF programs and tools read the kernel's types from /sys/kernel/btf/vmlinux.
+# Keep sched_ext and its BPF/BTF prerequisites explicit, even if gki_defconfig changes. Enabling
+# the class makes SCX available; the default scheduler stays in use until a BPF scheduler attaches.
 # Symbol CRCs from DWARF (gendwarfksyms), as gki_defconfig has them: Rust needs it with MODVERSIONS
 # (init/Kconfig), and with Rust go ashmem -- Android's, in Rust since 6.12 -- and the Rust binder
 # module; genksyms here had turned all three off (olddefconfig, silently). SHA-256 module
@@ -45,6 +47,7 @@ for c in $GKI_MODS; do args="$args -m $c"; done
 # modules: duplicate exports for the SoC's hwmon and two coresight.ko.
 $C/scripts/config --file "$O/.config" $args -d STATIC_USERMODEHELPER \
 	-e DEBUG_INFO_BTF -e MODULE_ALLOW_BTF_MISMATCH -e MEMCG_V1 \
+	-e BPF_SYSCALL -e BPF_JIT -e SCHED_CLASS_EXT \
 	-e RUST -e GENDWARFKSYMS -d MODULE_SIG_SHA1 -e MODULE_SIG_SHA256 --set-val LOG_BUF_SHIFT 18 \
 	-d HWMON -d CORESIGHT -e PID_IN_CONTEXTIDR -e CMDLINE_EXTEND -e NOMOUNT -e TMPFS_XATTR -e TMPFS_POSIX_ACL \
 	--set-str LOCALVERSION "$KNAME" -d LOCALVERSION_AUTO
@@ -56,7 +59,7 @@ PERF_SW=
 [ "$PERF" = 1 ] && PERF_SW=$(grep -vE '^[[:space:]]*(#|$)' "$ROOT/perf/gki.conf" | tr '\n' ' ')
 [ -n "$PERF_SW" ] && $C/scripts/config --file "$O/.config" $PERF_SW
 $M olddefconfig >> "$O/../gki-config.log" 2>&1
-CHECK="MEMCG_V1 RUST ASHMEM GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND NOMOUNT TMPFS_XATTR TMPFS_POSIX_ACL"
+CHECK="MEMCG_V1 RUST ASHMEM GENDWARFKSYMS DEBUG_INFO_DWARF5 DEBUG_INFO_BTF BPF_SYSCALL BPF_JIT SCHED_CLASS_EXT MODULE_ALLOW_BTF_MISMATCH MODULE_SIG_SHA256 CMDLINE_EXTEND NOMOUNT TMPFS_XATTR TMPFS_POSIX_ACL"
 [ "$PERF" = 1 ] && CHECK=$(echo " $CHECK " | sed -e 's/ MODULE_ALLOW_BTF_MISMATCH / /')
 for c in $CHECK; do
 	grep -q "^CONFIG_$c=y" "$O/.config" || { echo "config_gki: CONFIG_$c did not take"; exit 1; }

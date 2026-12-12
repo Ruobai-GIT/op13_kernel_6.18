@@ -14,6 +14,10 @@ on:
         description: Performance tuning (perf/, tools/perf_tune.py; from walunt236/op13_kernel_6.18)
         type: boolean
         default: true
+      scx:
+        description: Build the optional ARM64 SCX startup module (manual testing required)
+        type: boolean
+        default: false
 
 concurrency:
   group: build-${{ github.ref }}
@@ -31,6 +35,9 @@ jobs:
       OP13_PERF: ${{ inputs.perf && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check SCX startup lifecycle
+        run: bash tests/scx_startup_test.sh
 
       - name: Free disk space
         run: |
@@ -107,7 +114,31 @@ jobs:
           restore-keys: ccache-
 
       - name: Build GKI kernel
+        id: gki
         run: bash scripts/build_gki.sh
+
+      # Export exactly the BTF and configuration from this kernel, before any later module failure.
+      # The ARM64 job builds the sample scheduler without rebuilding GKI or fetching vendor trees.
+      - name: SCX kernel inputs
+        if: inputs.scx && steps.gki.outcome == 'success'
+        run: |
+          mkdir -p out/scx-kernel-inputs
+          llvm-objcopy-22 --dump-section .BTF=out/scx-kernel-inputs/vmlinux.btf out/gki/vmlinux
+          cp out/gki/.config out/gki/include/config/kernel.release out/scx-kernel-inputs/
+          git -C src/common rev-parse HEAD > out/scx-kernel-inputs/common-revision.txt
+          git rev-parse HEAD > out/scx-kernel-inputs/port-revision.txt
+          (cd out/scx-kernel-inputs && sha256sum vmlinux.btf .config kernel.release \
+            common-revision.txt port-revision.txt > SHA256SUMS)
+
+      - name: Upload SCX kernel inputs
+        if: inputs.scx && steps.gki.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scx-kernel-inputs-${{ github.run_number }}
+          path: out/scx-kernel-inputs/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Build SoC modules (sun)
         id: soc
@@ -230,3 +261,48 @@ jobs:
           bash scripts/check_op15_fallback.sh || fail=1
           [ -z "$fail" ] && echo "every step built; boot-full.img is there"
           [ -z "$fail" ]
+
+  scx:
+    needs: build
+    # The GKI and BTF are exported before the optional vendor/module steps. Run this job whenever
+    # they were requested, even if a later continue-on-error packaging step makes the main job red.
+    # If GKI itself failed, the artifact download below fails with the useful missing-input error.
+    if: ${{ always() && inputs.scx }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck clang llvm gcc make pkg-config libelf-dev \
+            zlib1g-dev libzstd-dev libssl-dev zip flex bison python3
+
+      - name: Check SCX startup scripts
+        run: |
+          bash -n scripts/build_scx.sh
+          shellcheck -s bash scripts/build_scx.sh
+          shellcheck -s sh scx/module/*.sh
+
+      - name: Download this kernel's BTF and configuration
+        uses: actions/download-artifact@v4
+        with:
+          name: scx-kernel-inputs-${{ github.run_number }}
+          path: out/scx-kernel-inputs
+
+      - name: Build static SCX loader and module
+        run: bash scripts/build_scx.sh out/scx-kernel-inputs
+
+      - name: Upload SCX module
+        uses: actions/upload-artifact@v4
+        with:
+          name: op13-scx-${{ github.run_number }}
+          path: |
+            out/scx/op13-scx.zip
+            out/scx/op13-scx-sources.tar.gz
+            out/scx/scx_simple
+            out/scx/SHA256SUMS
+            out/scx/module/source.txt
+          if-no-files-found: error
+          retention-days: 14

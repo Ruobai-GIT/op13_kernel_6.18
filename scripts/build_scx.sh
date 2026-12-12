@@ -1,0 +1,101 @@
+#!/bin/bash
+# build_scx.sh <kernel inputs>: native ARM64, static scx_simple from this port's pinned ACK.
+# The inputs are exported by build.yml from the same GKI build: its actual BTF, configuration,
+# release, and source revisions. No host-kernel BTF and no unrelated sched_ext release are used.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+die() { echo "build_scx: $*" >&2; exit 1; }
+[ "$#" = 1 ] || die "usage: bash scripts/build_scx.sh <kernel-input-directory>"
+INPUT=$(cd "$1" && pwd)
+[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = aarch64 ] \
+	|| die "use native ARM64 Linux (CI: ubuntu-24.04-arm)"
+for tool in git make gcc clang llvm-strip readelf pkg-config sha256sum zip tar python3; do
+	command -v "$tool" > /dev/null || die "missing build tool: $tool"
+done
+for file in vmlinux.btf .config kernel.release common-revision.txt port-revision.txt SHA256SUMS; do
+	[ -s "$INPUT/$file" ] || die "missing kernel input: $file"
+done
+(cd "$INPUT" && sha256sum --check --strict SHA256SUMS)
+release=$(cat "$INPUT/kernel.release")
+[[ "$release" =~ ^6\.18\.[0-9]+-palaziks\.ShiftPorts$ ]] || die "unexpected kernel release: $release"
+for option in SCHED_CLASS_EXT DEBUG_INFO_BTF BPF_SYSCALL BPF_JIT; do
+	grep -qx "CONFIG_$option=y" "$INPUT/.config" || die "kernel lacks CONFIG_$option=y"
+done
+
+# Keep scripts/fetch.sh as the only pin. Parse its one source record as data, never source or eval it
+# (fetch.sh would also fetch all of the phone's other drivers).
+mapfile -t records < <(sed -nE 's/^[[:space:]]*"(src\/common[|][^"[:space:]]+)"[[:space:]]*$/\1/p' "$ROOT/scripts/fetch.sh")
+[ "${#records[@]}" = 1 ] || die "expected exactly one src/common pin in scripts/fetch.sh"
+IFS='|' read -r source_path source_url source_rev extra <<< "${records[0]}"
+[ "$source_path" = src/common ] && [ "$source_url" = https://android.googlesource.com/kernel/common ] \
+	&& [[ "$source_rev" =~ ^[0-9a-f]{40}$ ]] && [ -z "$extra" ] || die "invalid ACK source pin"
+[ "$(cat "$INPUT/common-revision.txt")" = "$source_rev" ] || die "BTF and ACK source pins differ"
+[ "$(cat "$INPUT/port-revision.txt")" = "$(git -C "$ROOT" rev-parse HEAD)" ] \
+	|| die "kernel inputs were built from a different port revision"
+
+C=$ROOT/src/common
+if [ ! -d "$C/.git" ]; then
+	[ ! -e "$C" ] || die "$C exists without a Git checkout"
+	mkdir -p "$C"
+	git -C "$C" init -q
+	git -C "$C" remote add origin "$source_url"
+	# Only tools, the headers/scripts they need, and the license texts. No SoC/vendor sources.
+	git -C "$C" sparse-checkout set --cone tools include scripts LICENSES
+	git -C "$C" fetch -q --depth 1 --no-tags --filter=blob:none origin "$source_rev"
+	git -C "$C" -c advice.detachedHead=false checkout -q FETCH_HEAD
+fi
+[ "$(git -C "$C" rev-parse HEAD)" = "$source_rev" ] || die "$C is at a different ACK revision"
+git -C "$C" diff --quiet HEAD -- tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts \
+	|| die "sched_ext build sources have local changes"
+
+OUT=$ROOT/out/scx
+[ ! -e "$OUT" ] || die "$OUT already exists; choose a clean build checkout"
+mkdir -p "$OUT"
+# Build normally: passing -static through this Makefile also reaches the host tools and libbpf's
+# shared-library link. Relink only the final loader statically after those tools have finished.
+make -C "$C/tools/sched_ext" -j"${JOBS:-$(nproc)}" O="$OUT" \
+	VMLINUX_BTF="$INPUT/vmlinux.btf" CC=gcc HOSTCC=gcc CLANG=clang scx_simple
+read -r -a elf_libs <<< "$(pkg-config --libs --static libelf)"
+gcc -static -o "$OUT/scx_simple" \
+	"$OUT/build/obj/sched_ext/scx_simple.o" "$OUT/build/obj/libbpf/libbpf.a" \
+	-Wl,--start-group "${elf_libs[@]}" -lz -lpthread -Wl,--end-group
+readelf -h "$OUT/scx_simple" | grep -q 'Machine:.*AArch64' || die "loader is not ARM64"
+if readelf -l "$OUT/scx_simple" | grep -q INTERP \
+	|| readelf -d "$OUT/scx_simple" 2>/dev/null | grep -q NEEDED; then
+	die "loader needs a dynamic linker or shared libraries"
+fi
+llvm-strip --strip-debug "$OUT/scx_simple"
+
+[ -f "$ROOT/scx/module/module.prop" ] && [ -f "$ROOT/scx/module/scxctl.sh" ] \
+	|| die "missing SCX startup module"
+cp -a "$ROOT/scx/module" "$OUT/module"
+mkdir -p "$OUT/module/bin" "$OUT/module/licenses"
+cp "$OUT/scx_simple" "$OUT/module/bin/scx_simple"
+chmod 755 "$OUT/module/bin/scx_simple" "$OUT/module/"*.sh
+cp "$C/LICENSES/preferred/GPL-2.0" "$C/LICENSES/preferred/LGPL-2.1" \
+	"$C/LICENSES/preferred/BSD-2-Clause" "$OUT/module/licenses/"
+cp "$INPUT/kernel.release" "$INPUT/common-revision.txt" "$INPUT/port-revision.txt" "$OUT/module/"
+{
+	printf 'scheduler=scx_simple\n'
+	printf 'source=%s/+/%s/tools/sched_ext/\n' "$source_url" "$source_rev"
+	printf 'kernel_release=%s\n' "$release"
+	printf 'common_revision=%s\n' "$source_rev"
+	printf 'port_revision=%s\n' "$(cat "$INPUT/port-revision.txt")"
+	printf 'btf_sha256=%s\n' "$(sha256sum "$INPUT/vmlinux.btf" | cut -d' ' -f1)"
+	printf 'config_sha256=%s\n' "$(sha256sum "$INPUT/.config" | cut -d' ' -f1)"
+	gcc --version | head -1
+	clang --version | head -1
+} > "$OUT/module/source.txt"
+
+# Include the matching build sources and relinkable objects in a companion artifact. The toolchain
+# and distribution-provided static libraries are identified by the package versions alongside it.
+dpkg-query -W gcc libc6-dev libelf-dev zlib1g-dev libzstd-dev clang llvm > "$OUT/build-packages.txt"
+tar -czf "$OUT/op13-scx-sources.tar.gz" -C "$C" \
+	COPYING LICENSES tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts tools/arch \
+	include/linux include/uapi scripts/bpf_doc.py \
+	-C "$ROOT" scripts/build_scx.sh scx/module \
+	-C "$INPUT" vmlinux.btf .config kernel.release common-revision.txt port-revision.txt \
+	-C "$OUT" build/obj/sched_ext/scx_simple.o build/obj/libbpf/libbpf.a build-packages.txt
+(cd "$OUT/module" && zip -q -r "$OUT/op13-scx.zip" .)
+(cd "$OUT" && sha256sum op13-scx.zip scx_simple op13-scx-sources.tar.gz > SHA256SUMS)
+echo "build_scx: static ARM64 loader and opt-in module: $OUT/op13-scx.zip"

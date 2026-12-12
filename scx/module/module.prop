@@ -1,0 +1,6 @@
+id=op13_scx
+name=OnePlus 13 SCX startup test
+version=0.1
+versionCode=1
+author=op13_kernel_6.18 contributors
+description=Opt-in scx_simple startup test for the matching OnePlus 13 6.18 kernel. Start manually before enabling boot startup.

@@ -160,6 +160,7 @@ Each CI run produces three images in its artifacts. Only `boot-full` is released
 
 - [`tools/heat.sh`](tools/heat.sh) — shows what keeps the phone busy or warm (CPU and GPU load, temperatures, wakeups); run it as root on the phone. Usage is in the script's header.
 - [`tools/remote_payload.py`](tools/remote_payload.py) — extracts single partitions from an OTA zip over HTTP without downloading the whole package.
+- [Optional SCX startup test](scx/README.md) — builds and manually tests the pinned kernel's `scx_simple` BPF scheduler with an opt-in KernelSU module.
 
 ## Credits
 

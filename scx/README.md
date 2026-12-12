@@ -1,0 +1,69 @@
+# OnePlus 13 sched_ext startup test
+
+`op13-scx.zip` is an **opt-in test module** for the matching OnePlus 13 Linux
+6.18 build. It packages `scx_simple` from the exact Android Common Kernel
+revision used to build the kernel, as a static ARM64 binary. The kernel config
+turns on `SCHED_CLASS_EXT`, BPF syscalls/JIT and BTF; this module starts an
+actual sched_ext scheduler. With the module installed but not armed, WALT and
+the existing Android scheduler stay in effect.
+
+`scx_simple` is upstream's small weighted virtual-time example, useful for
+checking BPF loading and the scheduler handoff. It is **not tuned for the
+OnePlus 13, battery life, WALT's CPU-frequency governor, or ColorOS**. Keep the
+phone cool, compare battery and responsiveness under your own workload, and
+stop immediately if the phone becomes unstable. This test does not change the
+CPU-frequency governor.
+
+## Install and test manually
+
+First install the matching `boot-full-testNN.img` by temporarily booting it.
+Install the `op13-scx.zip` artifact in KernelSU, reboot to that 6.18 kernel, and
+run:
+
+```sh
+adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh check'
+adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh start'
+adb shell su -c 'cat /sys/kernel/sched_ext/state; cat /sys/kernel/sched_ext/root/ops'
+```
+
+Expected output is `enabled` then `simple`. Check boot logs and governor state;
+the startup script reports each cpufreq policy and stores the loader/verifier
+log at `/data/adb/op13-scx/scheduler.log`.
+
+Stop the loader to detach the BPF scheduler and return to the kernel's normal
+scheduler classes:
+
+```sh
+adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh stop'
+```
+
+## Optional boot startup
+
+Only arm this **after a successful manual start**, observing the phone in use
+and confirming `state=enabled` and `ops=simple`:
+
+```sh
+adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh enable-boot'
+adb reboot
+```
+
+The module waits for Android's `sys.boot_completed` property, then enables SCX
+for a 30-second boot trial. If startup fails or the scheduler exits, automatic
+startup is disarmed. A reboot during the trial leaves a latch that prevents
+SCX from restarting until you manually confirm the phone and re-arm it. Status,
+disable and stop commands are:
+
+```sh
+adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh status'
+adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh disable-boot'
+adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh stop'
+```
+
+To remove the test, use KernelSU to disable or uninstall `op13_scx` and
+reboot. The next boot starts the kernel's default scheduler as usual.
+
+SCX must attach with root/BPF permissions and working BTF. To troubleshoot a
+failed attach, capture `/data/adb/op13-scx/scheduler.log`, `dmesg`, Android's
+SELinux mode, and the value at `/sys/kernel/sched_ext/state` before retrying.
+The module requires the exact `uname -r` embedded at build time; obtain the zip
+artifact from the same CI build as the boot image.
