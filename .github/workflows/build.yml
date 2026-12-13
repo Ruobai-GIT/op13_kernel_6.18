@@ -18,6 +18,10 @@ on:
         description: Build the optional ARM64 SCX startup module (manual testing required)
         type: boolean
         default: false
+      kernel_run_id:
+        description: Reuse this successful kernel build run for SCX only (leave empty to build the kernel)
+        type: string
+        default: ''
 
 concurrency:
   group: build-${{ github.ref }}
@@ -25,6 +29,7 @@ concurrency:
 
 jobs:
   build:
+    if: inputs.kernel_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     env:
@@ -266,12 +271,18 @@ jobs:
     needs: build
     # The GKI and BTF are exported before the optional vendor/module steps. Run this job whenever
     # they were requested, even if a later continue-on-error packaging step makes the main job red.
-    # If GKI itself failed, the artifact download below fails with the useful missing-input error.
+    # A supplied kernel_run_id skips build and reuses a verified, successful kernel build instead.
+    # If this run's GKI failed, the artifact download below fails with the useful missing-input error.
     if: ${{ always() && inputs.scx }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Host packages
         run: |
@@ -285,19 +296,130 @@ jobs:
           shellcheck -s bash scripts/build_scx.sh
           shellcheck -s sh scx/module/*.sh
 
-      - name: Download this kernel's BTF and configuration
+      - name: Select and verify the kernel build run
+        id: kernel
+        uses: actions/github-script@v7
+        env:
+          KERNEL_RUN_ID: ${{ inputs.kernel_run_id }}
+        with:
+          script: |
+            const requested = process.env.KERNEL_RUN_ID || '';
+            let runId = String(context.runId);
+            let runNumber = process.env.GITHUB_RUN_NUMBER;
+            let headSha = context.sha;
+            if (requested !== '') {
+              if (!/^[1-9][0-9]*$/.test(requested) || !Number.isSafeInteger(Number(requested))) {
+                throw new Error('kernel_run_id must be a numeric GitHub Actions run ID');
+              }
+              if (requested === runId) {
+                throw new Error('Leave kernel_run_id empty to build and use this run\'s kernel');
+              }
+              const {owner, repo} = context.repo;
+              const {data: workflow} = await github.rest.actions.getWorkflow({
+                owner, repo, workflow_id: 'build.yml'
+              });
+              const {data: run} = await github.rest.actions.getWorkflowRun({
+                owner, repo, run_id: Number(requested)
+              });
+              if (run.workflow_id !== workflow.id || run.event !== 'workflow_dispatch' ||
+                  run.status !== 'completed' ||
+                  run.head_repository?.full_name?.toLowerCase() !== `${owner}/${repo}`.toLowerCase() ||
+                  !/^[0-9a-f]{40}$/.test(run.head_sha)) {
+                throw new Error('kernel_run_id must identify a completed build.yml workflow_dispatch run in this repository');
+              }
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                owner, repo, run_id: run.id, filter: 'latest', per_page: 100
+              });
+              const builds = jobs.filter(job => job.name === 'build');
+              if (builds.length !== 1 || builds[0].conclusion !== 'success') {
+                throw new Error('The selected run must have exactly one successful build job');
+              }
+              const artifactName = `scx-kernel-inputs-${run.run_number}`;
+              const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+                owner, repo, run_id: run.id, per_page: 100
+              });
+              const matching = artifacts.filter(artifact => artifact.name === artifactName);
+              if (matching.length !== 1 || matching[0].expired) {
+                throw new Error(`The selected run must have one unexpired ${artifactName} artifact`);
+              }
+              runId = String(run.id);
+              runNumber = String(run.run_number);
+              headSha = run.head_sha;
+            }
+            core.setOutput('run_id', runId);
+            core.setOutput('run_number', runNumber);
+            core.setOutput('head_sha', headSha);
+            core.setOutput('artifact_name', `scx-kernel-inputs-${runNumber}`);
+            core.info(`SCX kernel inputs: run ${runId} (#${runNumber}), port revision ${headSha}`);
+
+      - name: Allow only SCX packaging changes when reusing a kernel
+        if: inputs.kernel_run_id != ''
+        env:
+          KERNEL_HEAD_SHA: ${{ steps.kernel.outputs.head_sha }}
+          SCX_PACKAGING_REVISION: ${{ github.sha }}
+        run: |
+          if ! git cat-file -e "$KERNEL_HEAD_SHA^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$KERNEL_HEAD_SHA"
+          fi
+          git diff --name-only --no-renames -z "$KERNEL_HEAD_SHA" "$SCX_PACKAGING_REVISION" \
+            > "$RUNNER_TEMP/scx-changed-files"
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              scripts/build_scx.sh|scx/module/*|scx/README.md|.github/workflows/build.yml) ;;
+              *) printf 'File outside the SCX rebuild allowlist: %q\n' "$file" >&2; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/scx-changed-files"
+
+      - name: Check out the original kernel port revision
+        if: inputs.kernel_run_id != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.kernel.outputs.head_sha }}
+          path: scx-kernel-checkout
+          persist-credentials: false
+
+      - name: Download the selected kernel's BTF and configuration
         uses: actions/download-artifact@v4
         with:
-          name: scx-kernel-inputs-${{ github.run_number }}
+          name: ${{ steps.kernel.outputs.artifact_name }}
           path: out/scx-kernel-inputs
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.kernel.outputs.run_id }}
+
+      - name: Prepare SCX packaging on the original kernel checkout
+        if: inputs.kernel_run_id != ''
+        env:
+          KERNEL_HEAD_SHA: ${{ steps.kernel.outputs.head_sha }}
+        run: |
+          if [ "$(cat out/scx-kernel-inputs/port-revision.txt)" != "$KERNEL_HEAD_SHA" ]; then
+            echo 'Kernel input port revision does not match the selected kernel run' >&2
+            exit 1
+          fi
+          target="$GITHUB_WORKSPACE/scx-kernel-checkout"
+          [ "$(git -C "$target" rev-parse HEAD)" = "$KERNEL_HEAD_SHA" ]
+          cp scripts/build_scx.sh "$target/scripts/build_scx.sh"
+          rm -rf -- "$target/scx/module"
+          cp -a scx/module "$target/scx/module"
 
       - name: Build static SCX loader and module
-        run: bash scripts/build_scx.sh out/scx-kernel-inputs
+        env:
+          KERNEL_RUN_ID: ${{ inputs.kernel_run_id }}
+          SCX_PACKAGING_REVISION: ${{ github.sha }}
+          SCX_KERNEL_RUN_ID: ${{ steps.kernel.outputs.run_id }}
+          SCX_KERNEL_RUN_NUMBER: ${{ steps.kernel.outputs.run_number }}
+        run: |
+          if [ -n "$KERNEL_RUN_ID" ]; then
+            bash scx-kernel-checkout/scripts/build_scx.sh "$GITHUB_WORKSPACE/out/scx-kernel-inputs"
+            mv scx-kernel-checkout/out/scx out/scx
+          else
+            bash scripts/build_scx.sh out/scx-kernel-inputs
+          fi
 
       - name: Upload SCX module
         uses: actions/upload-artifact@v4
         with:
-          name: op13-scx-${{ github.run_number }}
+          name: op13-scx-${{ github.run_number }}-kernel-${{ steps.kernel.outputs.run_number }}
           path: |
             out/scx/op13-scx.zip
             out/scx/op13-scx-sources.tar.gz

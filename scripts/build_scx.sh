@@ -36,6 +36,8 @@ fi
 [ "$(cat "$INPUT/common-revision.txt")" = "$source_rev" ] || die "BTF and ACK source pins differ"
 [ "$(cat "$INPUT/port-revision.txt")" = "$(git -C "$ROOT" rev-parse HEAD)" ] \
 	|| die "kernel inputs were built from a different port revision"
+packaging_revision=${SCX_PACKAGING_REVISION:-$(git -C "$ROOT" rev-parse HEAD)}
+[[ "$packaging_revision" =~ ^[0-9a-f]{40}$ ]] || die "invalid SCX packaging revision"
 
 C=$ROOT/src/common
 if [ ! -d "$C/.git" ]; then
@@ -53,7 +55,7 @@ fi
 [ "$(git -C "$C" rev-parse HEAD)" = "$source_rev" ] || die "$C is at a different ACK revision"
 git -C "$C" diff --quiet HEAD -- \
 	tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts tools/arch tools/bpf/bpftool \
-	include arch/arm64/include kernel/bpf scripts/fetch.sh scripts/bpf_doc.py \
+	include arch/arm64/include kernel/bpf scripts/bpf_doc.py \
 	|| die "sched_ext build sources have local changes"
 
 OUT=$ROOT/out/scx
@@ -90,6 +92,10 @@ cp "$INPUT/kernel.release" "$INPUT/common-revision.txt" "$INPUT/port-revision.tx
 	printf 'kernel_release=%s\n' "$release"
 	printf 'common_revision=%s\n' "$source_rev"
 	printf 'port_revision=%s\n' "$(cat "$INPUT/port-revision.txt")"
+	printf 'kernel_port_revision=%s\n' "$(cat "$INPUT/port-revision.txt")"
+	printf 'scx_packaging_revision=%s\n' "$packaging_revision"
+	printf 'kernel_run_id=%s\n' "${SCX_KERNEL_RUN_ID:-local}"
+	printf 'kernel_run_number=%s\n' "${SCX_KERNEL_RUN_NUMBER:-local}"
 	printf 'btf_sha256=%s\n' "$(sha256sum "$INPUT/vmlinux.btf" | cut -d' ' -f1)"
 	printf 'config_sha256=%s\n' "$(sha256sum "$INPUT/.config" | cut -d' ' -f1)"
 	gcc --version | head -1
@@ -101,10 +107,10 @@ cp "$INPUT/kernel.release" "$INPUT/common-revision.txt" "$INPUT/port-revision.tx
 dpkg-query -W gcc libc6-dev libelf-dev zlib1g-dev libzstd-dev clang llvm > "$OUT/build-packages.txt"
 tar -czf "$OUT/op13-scx-sources.tar.gz" -C "$C" \
 	COPYING LICENSES tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts tools/arch tools/bpf/bpftool \
-	include/linux include/uapi arch/arm64/include kernel/bpf scripts/fetch.sh scripts/bpf_doc.py \
-	-C "$ROOT" scripts/build_scx.sh scx/module \
-	-C "$INPUT" vmlinux.btf .config kernel.release common-revision.txt port-revision.txt \
-	-C "$OUT" build/obj/sched_ext/scx_simple.o build/obj/libbpf/libbpf.a build-packages.txt
+	include/linux include/uapi arch/arm64/include kernel/bpf scripts/bpf_doc.py \
+	-C "$ROOT" scripts/build_scx.sh scripts/fetch.sh scx/module \
+	-C "$INPUT" vmlinux.btf .config kernel.release common-revision.txt port-revision.txt SHA256SUMS \
+	-C "$OUT" build/obj/sched_ext/scx_simple.o build/obj/libbpf/libbpf.a build-packages.txt module/source.txt
 (cd "$OUT/module" && zip -q -r "$OUT/op13-scx.zip" .)
 (cd "$OUT" && sha256sum op13-scx.zip scx_simple op13-scx-sources.tar.gz > SHA256SUMS)
 echo "build_scx: static ARM64 loader and opt-in module: $OUT/op13-scx.zip"

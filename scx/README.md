@@ -65,5 +65,15 @@ reboot. The next boot starts the kernel's default scheduler as usual.
 SCX must attach with root/BPF permissions and working BTF. To troubleshoot a
 failed attach, capture `/data/adb/op13-scx/scheduler.log`, `dmesg`, Android's
 SELinux mode, and the value at `/sys/kernel/sched_ext/state` before retrying.
-The module requires the exact `uname -r` embedded at build time; obtain the zip
-artifact from the same CI build as the boot image.
+The module requires the exact `uname -r` embedded at build time. Pair it with the
+kernel build identified by `kernel_run_id` and `kernel_run_number` in the
+artifact's `source.txt`. The same file records the kernel's source revision,
+BTF/configuration hashes and the SCX packaging revision. A later SCX-only build
+can reuse that kernel's inputs without rebuilding the kernel.
+
+To rebuild only the loader and startup module, dispatch `build.yml` with
+`scx=true` and `kernel_run_id` set to the successful kernel build's Actions run
+ID. The workflow checks the original build job and allows only SCX packaging or
+workflow changes since that kernel revision; kernel or source-pin changes
+require a new full build. Leave `kernel_run_id` empty for a full build, which
+continues to restore the kernel's existing ccache.
