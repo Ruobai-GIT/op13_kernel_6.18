@@ -22,9 +22,13 @@ CPU-frequency governor.
 
 ## Install and test manually
 
-First install the matching `boot-full-testNN.img` by temporarily booting it.
-Install the `op13-scx.zip` artifact in KernelSU, reboot to that 6.18 kernel, and
-run:
+If you are upgrading from an earlier SCX package, use its `scxctl.sh` to run
+`disable-boot` and `stop` first. The boot startup setting persists in
+`/data/adb/op13-scx` across module upgrades.
+
+Temporarily boot the `boot-full.img` from the kernel run named in the SCX
+package's `source.txt`. Install the inner `op13-scx.zip` in KernelSU, reboot, and
+temporarily boot that image again before running:
 
 ```sh
 adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh check'
@@ -46,7 +50,9 @@ adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh stop'
 ## Optional boot startup
 
 Only arm this **after a successful manual start**, observing the phone in use
-and confirming `state=enabled` and `ops=simple`:
+and confirming `state=enabled` and `ops=simple`. Keep startup off if you are only
+temporarily booting the matching image; another kernel can share its release
+string and pass the runtime version check.
 
 ```sh
 adb shell su -c 'sh /data/adb/modules/op13_scx/scxctl.sh enable-boot'
