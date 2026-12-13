@@ -38,11 +38,14 @@ jobs:
       CCACHE_COMPRESS: 'true'
       OP13_LOGGER: ${{ inputs.logger && '1' || '0' }}
       OP13_PERF: ${{ inputs.perf && '1' || '0' }}
+      OP13_SCX: ${{ inputs.scx && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Check SCX startup lifecycle
-        run: bash tests/scx_startup_test.sh
+        run: |
+          bash tests/scx_startup_test.sh
+          bash tests/scx_kernel_inputs_test.sh
 
       - name: Free disk space
         run: |
@@ -122,29 +125,6 @@ jobs:
         id: gki
         run: bash scripts/build_gki.sh
 
-      # Export exactly the BTF and configuration from this kernel, before any later module failure.
-      # The ARM64 job builds the sample scheduler without rebuilding GKI or fetching vendor trees.
-      - name: SCX kernel inputs
-        if: inputs.scx && steps.gki.outcome == 'success'
-        run: |
-          mkdir -p out/scx-kernel-inputs
-          llvm-objcopy-22 --dump-section .BTF=out/scx-kernel-inputs/vmlinux.btf out/gki/vmlinux
-          cp out/gki/.config out/gki/include/config/kernel.release out/scx-kernel-inputs/
-          git -C src/common rev-parse HEAD > out/scx-kernel-inputs/common-revision.txt
-          git rev-parse HEAD > out/scx-kernel-inputs/port-revision.txt
-          (cd out/scx-kernel-inputs && sha256sum vmlinux.btf .config kernel.release \
-            common-revision.txt port-revision.txt > SHA256SUMS)
-
-      - name: Upload SCX kernel inputs
-        if: inputs.scx && steps.gki.outcome == 'success'
-        uses: actions/upload-artifact@v4
-        with:
-          name: scx-kernel-inputs-${{ github.run_number }}
-          path: out/scx-kernel-inputs/
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Build SoC modules (sun)
         id: soc
         continue-on-error: true
@@ -197,6 +177,22 @@ jobs:
             "top: $(ps -eo rss=,comm= --sort=-rss | head -2 | awk '{printf "%s %dM; ", $2, $1/1024}')"; done) &
           trap "kill $! 2>/dev/null" EXIT
           bash scripts/build_bootimg.sh
+
+      # build_bootimg snapshots BTF/config immediately after the full relink and seals
+      # them with the final AVB image hash. Never fall back to the earlier GKI inputs.
+      - name: Verify final boot-full SCX inputs
+        if: inputs.scx && steps.bootimg.outcome == 'success'
+        run: bash scripts/scx_kernel_inputs.sh verify out/scx-kernel-inputs
+
+      - name: Upload SCX kernel inputs
+        if: inputs.scx && steps.bootimg.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scx-kernel-inputs-${{ github.run_number }}
+          path: out/scx-kernel-inputs/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
 
       # the official KernelSU as a module for this kernel (scripts/build_ksu_lkm.sh), released with
       # the image
@@ -269,10 +265,9 @@ jobs:
 
   scx:
     needs: build
-    # The GKI and BTF are exported before the optional vendor/module steps. Run this job whenever
-    # they were requested, even if a later continue-on-error packaging step makes the main job red.
-    # A supplied kernel_run_id skips build and reuses a verified, successful kernel build instead.
-    # If this run's GKI failed, the artifact download below fails with the useful missing-input error.
+    # Use only the full relink's sealed BTF/config inputs after successful image packaging.
+    # A supplied kernel_run_id skips build and reuses a verified, successful kernel build.
+    # Missing final inputs fail the download; earlier GKI inputs are never substituted.
     if: ${{ always() && inputs.scx }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -293,7 +288,8 @@ jobs:
       - name: Check SCX startup scripts
         run: |
           bash -n scripts/build_scx.sh
-          shellcheck -s bash scripts/build_scx.sh
+          bash -n scripts/scx_kernel_inputs.sh
+          shellcheck -s bash scripts/build_scx.sh scripts/scx_kernel_inputs.sh
           shellcheck -s sh scx/module/*.sh
 
       - name: Select and verify the kernel build run
@@ -399,6 +395,9 @@ jobs:
           target="$GITHUB_WORKSPACE/scx-kernel-checkout"
           [ "$(git -C "$target" rev-parse HEAD)" = "$KERNEL_HEAD_SHA" ]
           cp scripts/build_scx.sh "$target/scripts/build_scx.sh"
+          # This helper is intentionally outside the reuse allowlist: changing how
+          # kernel provenance is captured requires a new kernel build.
+          cmp scripts/scx_kernel_inputs.sh "$target/scripts/scx_kernel_inputs.sh"
           rm -rf -- "$target/scx/module"
           cp -a scx/module "$target/scx/module"
 

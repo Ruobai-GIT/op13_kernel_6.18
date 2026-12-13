@@ -13,10 +13,7 @@ fi
 for tool in git make gcc clang llvm-strip readelf pkg-config sha256sum zip tar python3; do
 	command -v "$tool" > /dev/null || die "missing build tool: $tool"
 done
-for file in vmlinux.btf .config kernel.release common-revision.txt port-revision.txt SHA256SUMS; do
-	[ -s "$INPUT/$file" ] || die "missing kernel input: $file"
-done
-(cd "$INPUT" && sha256sum --check --strict SHA256SUMS)
+bash "$ROOT/scripts/scx_kernel_inputs.sh" verify "$INPUT"
 release=$(cat "$INPUT/kernel.release")
 [[ "$release" =~ ^6\.18\.[0-9]+-palaziks\.ShiftPorts$ ]] || die "unexpected kernel release: $release"
 for option in SCHED_CLASS_EXT DEBUG_INFO_BTF BPF_SYSCALL BPF_JIT; do
@@ -115,6 +112,9 @@ cp "$INPUT/kernel.release" "$INPUT/common-revision.txt" "$INPUT/port-revision.tx
 	printf 'compatibility=direct-dsq-vtime-writes\n'
 	printf 'source=%s/+/%s/tools/sched_ext/\n' "$source_url" "$source_rev"
 	printf 'kernel_release=%s\n' "$release"
+	printf 'input_format=%s\n' "$(cat "$INPUT/input-format.txt")"
+	printf 'boot_image=%s\n' "$(cat "$INPUT/boot-image.txt")"
+	printf 'boot_image_sha256=%s\n' "$(cat "$INPUT/boot-full.sha256")"
 	printf 'common_revision=%s\n' "$source_rev"
 	printf 'port_revision=%s\n' "$(cat "$INPUT/port-revision.txt")"
 	printf 'kernel_port_revision=%s\n' "$(cat "$INPUT/port-revision.txt")"
@@ -133,8 +133,9 @@ dpkg-query -W gcc libc6-dev libelf-dev zlib1g-dev libzstd-dev clang llvm > "$OUT
 tar -czf "$OUT/op13-scx-sources.tar.gz" -C "$C" \
 	COPYING LICENSES tools/sched_ext tools/lib/bpf tools/include tools/build tools/scripts tools/arch tools/bpf/bpftool \
 	include/linux include/uapi arch/arm64/include kernel/bpf scripts/bpf_doc.py \
-	-C "$ROOT" scripts/build_scx.sh scripts/fetch.sh scx/module \
-	-C "$INPUT" vmlinux.btf .config kernel.release common-revision.txt port-revision.txt SHA256SUMS \
+	-C "$ROOT" scripts/build_scx.sh scripts/scx_kernel_inputs.sh scripts/fetch.sh scx/module \
+	-C "$INPUT" vmlinux.btf .config kernel.release common-revision.txt port-revision.txt \
+	input-format.txt boot-image.txt boot-full.sha256 SHA256SUMS \
 	-C "$OUT" build/obj/sched_ext/scx_simple.o build/obj/libbpf/libbpf.a build-packages.txt module/source.txt scx-simple-compat.patch
 (cd "$OUT/module" && zip -q -r "$OUT/op13-scx.zip" .)
 (cd "$OUT" && sha256sum op13-scx.zip scx_simple op13-scx-sources.tar.gz > SHA256SUMS)

@@ -77,6 +77,14 @@ artifact's `source.txt`. The same file records the kernel's source revision,
 BTF/configuration hashes and the SCX packaging revision. A later SCX-only build
 can reuse that kernel's inputs without rebuilding the kernel.
 
+The test-86-based build captures BTF and configuration immediately after the
+`boot-full` relink, before `boot.img` overwrites the build outputs. Its sealed
+`boot-full-v1` input manifest records the SHA256 of the final image including
+its AVB footer. Match that digest to your downloaded image; a matching version
+string alone does not establish compatibility. Earlier SCX packages used an
+initial GKI snapshot and lack this final-image pairing evidence. Rebuild them
+when updating the kernel; the new workflow rejects those older input bundles.
+
 To rebuild only the loader and startup module, dispatch `build.yml` with
 `scx=true` and `kernel_run_id` set to the successful kernel build's Actions run
 ID. The workflow checks the original build job and allows only SCX packaging or
