@@ -23,8 +23,9 @@ CPU-frequency governor.
 ## Install and test manually
 
 If you are upgrading from an earlier SCX package, use its `scxctl.sh` to run
-`disable-boot` and `stop` first. The boot startup setting persists in
-`/data/adb/op13-scx` across module upgrades.
+`disable-boot` and `stop` first. The KernelSU installer hook restores executable
+permissions on the loader and startup scripts and turns boot startup off on
+every install. Re-test manually after an upgrade.
 
 Temporarily boot the `boot-full.img` from the kernel run named in the SCX
 package's `source.txt`. Install the inner `op13-scx.zip` in KernelSU, reboot, and

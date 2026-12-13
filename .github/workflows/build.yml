@@ -295,6 +295,24 @@ jobs:
           shellcheck -s bash -e SC2015 scripts/scx_kernel_inputs.sh
           shellcheck -s sh scx/module/*.sh
 
+      - name: Test KernelSU installation and startup
+        run: |
+          # Model the default permissions before KernelSU sources customize.sh.
+          export MODPATH="$RUNNER_TEMP/scx-module" OP13_SCX_DATA="$RUNNER_TEMP/scx-data"
+          mkdir -p "$MODPATH/bin" "$OP13_SCX_DATA"
+          cp scx/module/*.sh "$MODPATH/"
+          touch "$MODPATH/bin/scx_simple" "$OP13_SCX_DATA/autostart"
+          chmod 0644 "$MODPATH/"*.sh "$MODPATH/bin/scx_simple"
+          sh -eu <<'SH'
+          set_perm() { chmod "$4" "$1"; }
+          abort() { echo "$*" >&2; exit 1; }
+          ui_print() { echo "$*"; }
+          . "$MODPATH/customize.sh"
+          test ! -e "$OP13_SCX_DATA/autostart"
+          for f in bin/scx_simple service.sh scxctl.sh; do test -x "$MODPATH/$f"; done
+          SH
+          bash tests/scx_startup_test.sh
+
       - name: Select and verify the kernel build run
         id: kernel
         uses: actions/github-script@v7

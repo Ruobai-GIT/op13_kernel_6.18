@@ -12,4 +12,4 @@ while [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ]; do
 	sleep 2
 	n=$((n + 1))
 done
-exec "$MODDIR/scxctl.sh" boot
+exec sh "$MODDIR/scxctl.sh" boot
