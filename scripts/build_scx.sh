@@ -61,6 +61,30 @@ git -C "$C" diff --quiet HEAD -- \
 OUT=$ROOT/out/scx
 [ ! -e "$OUT" ] || die "$OUT already exists; choose a clean build checkout"
 mkdir -p "$OUT"
+# This ACK sample calls a setter absent from its kernel and common.bpf.h. Its
+# kernel/sched/ext.c bpf_scx_btf_struct_access() explicitly permits dsq_vtime writes.
+# Restore the equivalent field assignments without changing weighted-time accounting.
+# Bind the compatibility fix to the reviewed source bytes, and ship the exact diff.
+python3 - "$C/tools/sched_ext/scx_simple.bpf.c" <<'PY'
+import hashlib
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+original = path.read_bytes()
+if hashlib.sha256(original).hexdigest() != "18d6d3d4e5e81ee9d06b03827d261aa0a083f7822ba8389c53b4e3d981c91d84":
+    raise SystemExit("build_scx: unreviewed scx_simple source for dsq_vtime compatibility fix")
+replacements = {
+    b"scx_bpf_task_set_dsq_vtime(p, p->scx.dsq_vtime + delta);": b"p->scx.dsq_vtime += delta;",
+    b"scx_bpf_task_set_dsq_vtime(p, vtime_now);": b"p->scx.dsq_vtime = vtime_now;",
+}
+for before, after in replacements.items():
+    if original.count(before) != 1:
+        raise SystemExit("build_scx: unexpected dsq_vtime setter call sites")
+    original = original.replace(before, after)
+path.write_bytes(original)
+PY
+git -C "$C" diff HEAD -- tools/sched_ext/scx_simple.bpf.c > "$OUT/scx-simple-compat.patch"
 # Build normally: passing -static through this Makefile also reaches the host tools and libbpf's
 # shared-library link. Relink only the final loader statically after those tools have finished.
 make -C "$C/tools/sched_ext" -j"${JOBS:-$(nproc)}" O="$OUT" \
@@ -88,6 +112,7 @@ cp "$C/LICENSES/preferred/GPL-2.0" "$C/LICENSES/preferred/LGPL-2.1" \
 cp "$INPUT/kernel.release" "$INPUT/common-revision.txt" "$INPUT/port-revision.txt" "$OUT/module/"
 {
 	printf 'scheduler=scx_simple\n'
+	printf 'compatibility=direct-dsq-vtime-writes\n'
 	printf 'source=%s/+/%s/tools/sched_ext/\n' "$source_url" "$source_rev"
 	printf 'kernel_release=%s\n' "$release"
 	printf 'common_revision=%s\n' "$source_rev"
@@ -110,7 +135,7 @@ tar -czf "$OUT/op13-scx-sources.tar.gz" -C "$C" \
 	include/linux include/uapi arch/arm64/include kernel/bpf scripts/bpf_doc.py \
 	-C "$ROOT" scripts/build_scx.sh scripts/fetch.sh scx/module \
 	-C "$INPUT" vmlinux.btf .config kernel.release common-revision.txt port-revision.txt SHA256SUMS \
-	-C "$OUT" build/obj/sched_ext/scx_simple.o build/obj/libbpf/libbpf.a build-packages.txt module/source.txt
+	-C "$OUT" build/obj/sched_ext/scx_simple.o build/obj/libbpf/libbpf.a build-packages.txt module/source.txt scx-simple-compat.patch
 (cd "$OUT/module" && zip -q -r "$OUT/op13-scx.zip" .)
 (cd "$OUT" && sha256sum op13-scx.zip scx_simple op13-scx-sources.tar.gz > SHA256SUMS)
 echo "build_scx: static ARM64 loader and opt-in module: $OUT/op13-scx.zip"

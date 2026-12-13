@@ -7,6 +7,12 @@ turns on `SCHED_CLASS_EXT`, BPF syscalls/JIT and BTF; this module starts an
 actual sched_ext scheduler. With the module installed but not armed, WALT and
 the existing Android scheduler stay in effect.
 
+The pinned ACK sample calls `scx_bpf_task_set_dsq_vtime`, which that kernel does
+not implement. The loader build restores equivalent direct `dsq_vtime` field
+writes, explicitly allowed by that kernel's sched_ext verifier. It preserves
+the sample's weighted-time accounting, checks the original source hash before
+applying the fix, and includes `scx-simple-compat.patch` in the source archive.
+
 `scx_simple` is upstream's small weighted virtual-time example, useful for
 checking BPF loading and the scheduler handoff. It is **not tuned for the
 OnePlus 13, battery life, WALT's CPU-frequency governor, or ColorOS**. Keep the
