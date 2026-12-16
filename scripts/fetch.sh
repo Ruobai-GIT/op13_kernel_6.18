@@ -66,12 +66,12 @@ fetch_sparse src/msm8750 https://github.com/OnePlusOSS/android_kernel_oneplus_sm
 msm_pid=$!
 
 # KernelSU: the official one (tiann/KernelSU), built as a loadable module (scripts/build_ksu_lkm.sh),
-# at a pinned commit (a new upstream push changes nothing here until this pin moves): its latest
-# when pinned (v3.3.1 and 82 commits, 2026-12-09), past v3.3.1 for 6.18's VFS namespace import
-# (6e2a78db). Its whole history and tags (blobless): its Kbuild makes the version code the
+# at the user-selected build 49588027918 (2026-12-15), version code 32774. This includes the
+# separate KSU syscall marker for coexistence with OnePlus security modules (#4099).
+# Its whole history and tags (blobless): its Kbuild makes the version code the
 # manager checks from `git rev-list --count HEAD`, the name from `git describe --tags`.
 KSU_URL=https://github.com/tiann/KernelSU.git
-KSU_REV=d83cdacdd203b3aaf4d0930ffa689b1ca53ceb3f
+KSU_REV=6f02d30148555d8bed2ac4a2da8e8063013bfa59
 fetch_ksu() {
 	local path=src/KernelSU-LKM
 	if [ "$(git -C "$path" rev-parse -q --verify HEAD 2> /dev/null)" = "$KSU_REV" ]; then
